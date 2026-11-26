@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 
 # ---- Build: publish the Blazor WebAssembly app to static files ----
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# The output is plain HTML/JS/.wasm that runs on any CPU, so always build on the
+# builder's own platform (no slow emulation when targeting another architecture).
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 # Restore first so this layer is cached until the project file changes.
