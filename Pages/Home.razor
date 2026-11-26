@@ -1,0 +1,303 @@
+@page "/"
+@using System.Text.Json
+@inject BoardStore Store
+@inject IJSRuntime JS
+
+<PageTitle>GeoBoard</PageTitle>
+
+<header class="topbar">
+    <h1>GeoBoard</h1>
+    <input class="search" type="search" placeholder="Filter cards…" @bind="filter" @bind:event="oninput" />
+    <span class="spacer"></span>
+    <button class="btn btn-ghost" disabled="@(!loaded)" @onclick="ExportConfig">Export JSON</button>
+    <InputFile class="btn btn-ghost import-file" accept=".json,application/json"
+               OnChange="ImportConfigAsync" disabled="@(!loaded)" />
+    <button class="btn" @onclick="AddColumn">+ Add column</button>
+    <button class="btn btn-ghost" @onclick="ResetBoard">Reset board</button>
+</header>
+
+@if (!string.IsNullOrWhiteSpace(configMessage))
+{
+    <p class="config-message @(configError ? "config-error" : "")" role="status">@configMessage</p>
+}
+
+@if (!loaded)
+{
+    <p class="loading">Loading board…</p>
+}
+else
+{
+    <main class="board">
+        @foreach (var column in Store.Board.Columns)
+        {
+            <section @key="column.Id"
+                     class="column @(dragOverColumnId == column.Id ? "drag-over" : "")"
+                     style="--accent: @column.Color"
+                     @ondragenter="() => dragOverColumnId = column.Id"
+                     @ondragover:preventDefault="true"
+                     @ondrop="() => DropAsync(column.Id, null)">
+
+                <header class="column-header">
+                    <span class="dot"></span>
+                    @if (renamingColumnId == column.Id)
+                    {
+                        <input class="column-title-input" @ref="renameInput" @bind="column.Title"
+                               @onblur="FinishRenameAsync" @onkeydown="OnRenameKeyAsync" />
+                    }
+                    else
+                    {
+                        <h2 title="Double-click to rename" @ondblclick="() => StartRename(column)">@column.Title</h2>
+                    }
+                    <span class="count">@column.Cards.Count</span>
+                    <button class="icon-btn" title="Delete column" aria-label="Delete column @column.Title"
+                            @onclick="() => DeleteColumnAsync(column)">✕</button>
+                </header>
+
+                <div class="cards">
+                    @foreach (var card in VisibleCards(column))
+                    {
+                        <article @key="card.Id"
+                                 class="card priority-@card.Priority.ToString().ToLowerInvariant() @(draggedCardId == card.Id ? "dragging" : "")"
+                                 draggable="true"
+                                 tabindex="0"
+                                 @ondragstart="() => draggedCardId = card.Id"
+                                 @ondragend="EndDrag"
+                                 @ondrop="() => DropAsync(column.Id, card.Id)"
+                                 @ondrop:stopPropagation="true"
+                                 @onclick="() => OpenEditor(card, column)">
+                            <span class="badge">@card.Priority</span>
+                            <h3>@card.Title</h3>
+                            @if (!string.IsNullOrWhiteSpace(card.Description))
+                            {
+                                <p>@card.Description</p>
+                            }
+                        </article>
+                    }
+                </div>
+
+                @if (addingToColumnId == column.Id)
+                {
+                    <div class="add-card">
+                        <input @ref="newCardInput" placeholder="Card title, then Enter" @bind="newCardTitle"
+                               @bind:event="oninput" @onkeydown="e => OnNewCardKeyAsync(e, column)" />
+                        <div class="add-card-actions">
+                            <button class="btn" @onclick="() => AddCardAsync(column)">Add card</button>
+                            <button class="btn btn-ghost" @onclick="CancelAdd">Cancel</button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <button class="add-card-btn" @onclick="() => StartAdd(column)">+ Add a card</button>
+                }
+            </section>
+        }
+    </main>
+}
+
+@if (editingCard is not null && editingColumn is not null)
+{
+    <CardEditor @key="editingCard.Id"
+                Card="editingCard"
+                ColumnId="editingColumn.Id"
+                Columns="Store.Board.Columns"
+                OnSave="SaveCardAsync"
+                OnDelete="DeleteCardAsync"
+                OnClose="CloseEditor" />
+}
+
+@code {
+    private bool loaded;
+    private string filter = "";
+    private string configMessage = "";
+    private bool configError;
+
+    private Guid? draggedCardId;
+    private Guid? dragOverColumnId;
+
+    private Guid? addingToColumnId;
+    private string newCardTitle = "";
+    private ElementReference newCardInput;
+    private bool focusNewCard;
+
+    private Guid? renamingColumnId;
+    private ElementReference renameInput;
+    private bool focusRename;
+
+    private Card? editingCard;
+    private Column? editingColumn;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Store.LoadAsync();
+        loaded = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusNewCard) { focusNewCard = false; await newCardInput.FocusAsync(); }
+        if (focusRename) { focusRename = false; await renameInput.FocusAsync(); }
+    }
+
+    private IEnumerable<Card> VisibleCards(Column column) =>
+        string.IsNullOrWhiteSpace(filter)
+            ? column.Cards
+            : column.Cards.Where(c =>
+                c.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                c.Description.Contains(filter, StringComparison.OrdinalIgnoreCase));
+
+    // ----- Drag and drop -----
+    private async Task DropAsync(Guid columnId, Guid? beforeCardId)
+    {
+        if (draggedCardId is { } cardId)
+        {
+            Store.MoveCard(cardId, columnId, beforeCardId);
+            await Store.SaveAsync();
+        }
+        EndDrag();
+    }
+
+    private void EndDrag()
+    {
+        draggedCardId = null;
+        dragOverColumnId = null;
+    }
+
+    // ----- Cards -----
+    private void StartAdd(Column column)
+    {
+        addingToColumnId = column.Id;
+        newCardTitle = "";
+        focusNewCard = true;
+    }
+
+    private void CancelAdd()
+    {
+        addingToColumnId = null;
+        newCardTitle = "";
+    }
+
+    private async Task AddCardAsync(Column column)
+    {
+        if (string.IsNullOrWhiteSpace(newCardTitle)) return;
+        column.Cards.Add(new Card { Title = newCardTitle.Trim() });
+        newCardTitle = "";
+        focusNewCard = true; // keep the box open for quick entry
+        await Store.SaveAsync();
+    }
+
+    private async Task OnNewCardKeyAsync(KeyboardEventArgs e, Column column)
+    {
+        if (e.Key == "Enter") await AddCardAsync(column);
+        else if (e.Key == "Escape") CancelAdd();
+    }
+
+    private void OpenEditor(Card card, Column column)
+    {
+        editingCard = card;
+        editingColumn = column;
+    }
+
+    private void CloseEditor()
+    {
+        editingCard = null;
+        editingColumn = null;
+    }
+
+    private async Task SaveCardAsync(CardEdit edit)
+    {
+        if (editingCard is null) return;
+        editingCard.Title = edit.Title;
+        editingCard.Description = edit.Description;
+        editingCard.Priority = edit.Priority;
+        if (editingColumn?.Id != edit.ColumnId)
+            Store.MoveCard(editingCard.Id, edit.ColumnId);
+        CloseEditor();
+        await Store.SaveAsync();
+    }
+
+    private async Task DeleteCardAsync(Card card)
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", $"Delete \"{card.Title}\"?")) return;
+        Store.FindColumnOf(card.Id)?.Cards.Remove(card);
+        CloseEditor();
+        await Store.SaveAsync();
+    }
+
+    // ----- Columns -----
+    private async Task AddColumn()
+    {
+        var column = new Column { Title = "New column" };
+        Store.Board.Columns.Add(column);
+        await Store.SaveAsync();
+        StartRename(column);
+    }
+
+    private void StartRename(Column column)
+    {
+        renamingColumnId = column.Id;
+        focusRename = true;
+    }
+
+    private async Task FinishRenameAsync()
+    {
+        var column = Store.Board.Columns.FirstOrDefault(c => c.Id == renamingColumnId);
+        if (column is not null && string.IsNullOrWhiteSpace(column.Title)) column.Title = "Untitled";
+        renamingColumnId = null;
+        await Store.SaveAsync();
+    }
+
+    private async Task OnRenameKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key is "Enter" or "Escape") await FinishRenameAsync();
+    }
+
+    private async Task DeleteColumnAsync(Column column)
+    {
+        var message = column.Cards.Count == 0
+            ? $"Delete column \"{column.Title}\"?"
+            : $"Delete column \"{column.Title}\" and its {column.Cards.Count} card(s)?";
+        if (!await JS.InvokeAsync<bool>("confirm", message)) return;
+        Store.Board.Columns.Remove(column);
+        await Store.SaveAsync();
+    }
+
+    private async Task ResetBoard()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", "Reset the board to the sample data? Your changes will be lost.")) return;
+        filter = "";
+        await Store.ResetAsync();
+    }
+
+    private async Task ExportConfig()
+    {
+        await JS.InvokeVoidAsync("downloadFile", "kanban-board.json", "application/json", Store.ExportConfig());
+        configError = false;
+        configMessage = "Board exported as kanban-board.json.";
+    }
+
+    private async Task ImportConfigAsync(InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        if (file is null) return;
+
+        if (!await JS.InvokeAsync<bool>("confirm", "Import this configuration and replace the current board?"))
+            return;
+
+        try
+        {
+            await using var stream = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
+            using var reader = new StreamReader(stream);
+            var json = await reader.ReadToEndAsync();
+            await Store.ImportConfigAsync(json);
+            filter = "";
+            configError = false;
+            configMessage = $"Imported {file.Name}.";
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or JSException)
+        {
+            configError = true;
+            configMessage = $"Could not import {file.Name}: {ex.Message}";
+        }
+    }
+}

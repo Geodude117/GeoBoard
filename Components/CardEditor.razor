@@ -1,0 +1,71 @@
+<div class="modal-backdrop" @onclick="OnClose">
+    <div class="modal" role="dialog" aria-label="Edit card" @onclick:stopPropagation="true">
+        <h2>Edit card</h2>
+
+        <label>
+            Title
+            <input @bind="title" @bind:event="oninput" />
+        </label>
+
+        <label>
+            Description
+            <textarea rows="5" @bind="description" placeholder="Add more detail…"></textarea>
+        </label>
+
+        <div class="field-row">
+            <label>
+                Priority
+                <select @bind="priority">
+                    @foreach (var p in Enum.GetValues<Priority>())
+                    {
+                        <option value="@p">@p</option>
+                    }
+                </select>
+            </label>
+            <label>
+                Column
+                <select @bind="columnId">
+                    @foreach (var c in Columns)
+                    {
+                        <option value="@c.Id.ToString()">@c.Title</option>
+                    }
+                </select>
+            </label>
+        </div>
+
+        <p class="meta">Created @Card.CreatedAt.ToString("MMM d, yyyy h:mm tt")</p>
+
+        <div class="modal-actions">
+            <button class="btn btn-danger" @onclick="() => OnDelete.InvokeAsync(Card)">Delete</button>
+            <span class="spacer"></span>
+            <button class="btn btn-ghost" @onclick="OnClose">Cancel</button>
+            <button class="btn" disabled="@string.IsNullOrWhiteSpace(title)" @onclick="Save">Save</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Card Card { get; set; } = default!;
+    [Parameter, EditorRequired] public Guid ColumnId { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<Column> Columns { get; set; } = [];
+    [Parameter] public EventCallback<CardEdit> OnSave { get; set; }
+    [Parameter] public EventCallback<Card> OnDelete { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string title = "";
+    private string description = "";
+    private Priority priority;
+    private string columnId = "";
+
+    // Copy values once so edits stay local until the user clicks Save.
+    protected override void OnInitialized()
+    {
+        title = Card.Title;
+        description = Card.Description;
+        priority = Card.Priority;
+        columnId = ColumnId.ToString();
+    }
+
+    private Task Save() =>
+        OnSave.InvokeAsync(new CardEdit(title.Trim(), description.Trim(), priority, Guid.Parse(columnId)));
+}
